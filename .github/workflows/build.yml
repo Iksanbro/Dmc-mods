@@ -1,0 +1,37 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-msvc:
+    # MSVC is the toolchain REFramework itself is built with
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S plugin -B plugin/build -A x64
+      - name: Build
+        run: cmake --build plugin/build --config Release
+      - name: Pack mod
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out/reframework/plugins | Out-Null
+          Copy-Item -Recurse mod/reframework out/ -Force
+          Copy-Item mod/modinfo.ini out/
+          Copy-Item plugin/build/Release/BuryTheLightAudio.dll out/reframework/plugins/BuryTheLightAudio.dll -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BuryTheLight_M19-msvc
+          path: out/
+
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix ffmpeg
+      - name: Run offline tests
+        run: tools/run_tests.sh

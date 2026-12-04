@@ -1,0 +1,7 @@
+Положите в эту папку свою копию трека "Bury the Light" (Casey Edwards ft. Victor Borba),
+официальная версия 9:43. Подходят форматы: .ogg, .mp3, .flac, .wav
+Рекомендуемое имя файла: bury_the_light.mp3 (или .ogg / .flac / .wav).
+Если имя другое — мод возьмёт первый аудиофайл из этой папки.
+
+Put your own copy of "Bury the Light" (official 9:43 release) into this folder:
+bury_the_light.ogg / .mp3 / .flac / .wav

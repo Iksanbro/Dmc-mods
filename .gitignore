@@ -1,0 +1,11 @@
+plugin/build*/
+build/
+*.o
+*.obj
+# your own copy of the song is never committed
+mod/reframework/data/BuryTheLight/*.mp3
+mod/reframework/data/BuryTheLight/*.ogg
+mod/reframework/data/BuryTheLight/*.flac
+mod/reframework/data/BuryTheLight/*.wav
+mod/reframework/data/BuryTheLight/config.json
+mod/reframework/data/BuryTheLight/diagnostics.json
