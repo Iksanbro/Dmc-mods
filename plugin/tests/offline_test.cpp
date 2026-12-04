@@ -375,6 +375,72 @@ int main(int argc, char** argv) {
         CHECK(e.position() > p1, "did not resume");
     }
 
+    // ---- 5. Second fight phase: urgent entrance + a "hold" section that always plays to its end
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool clicks = pass == 0;
+        MusicEngine e(false);
+        Log log;
+        e.set_transition_callback(&Log::cb, &log);
+        e.open(clicks ? clicks_path : tones_path);
+        e.wait_decoded(5000);
+        configure(e, secs, secs.size());
+        // rebuild with section 6 as a one-shot "hold" section (like the final chorus after the cutscene)
+        e.clear_sections();
+        for (size_t i = 0; i < secs.size(); ++i) {
+            btl::Section s;
+            s.start = secs[i].start;
+            s.end = secs[i].end;
+            s.loop_start = std::max(secs[i].start, kOrigin);
+            s.loop = secs[i].loop && i != 5;
+            s.hold = i == 5;
+            e.add_section(s);
+        }
+        float buf[441 * 2];
+        std::vector<float> out;
+        const double s3_len = secs[2].end - secs[2].start;
+        e.play(2, 0.01);
+        bool cued = false, retargeted = false;
+        for (int64_t f = 0; f < (int64_t)(60.0 * kSR); f += 441) {
+            const double t = (double)f / kSR;
+            // 5.8 s before the end of section 3 (less than max_wait): the entrance must not wait for the end
+            if (!cued && t >= s3_len - 5.8) {
+                e.set_target(5, true);
+                cued = true;
+            }
+            if (cued && !retargeted && e.current_section() == 5) {
+                e.set_target(6); // HP dropped a lot during the chorus: still play it to the end
+                retargeted = true;
+            }
+            e.render(buf, 441);
+            out.insert(out.end(), buf, buf + 441 * 2);
+        }
+        int jump_into_6 = -1, leave_6 = -1;
+        for (size_t i = 0; i < log.items.size(); ++i) {
+            const auto& it = log.items[i].info;
+            if (clicks) std::printf("  phase2: %-8s %d -> %d  (boundary %.3f s)\n", kind_name(it.kind), it.from + 1, it.to + 1, it.at);
+            if (it.to == 5 && it.from == 2) jump_into_6 = (int)i;
+            if (it.from == 5) leave_6 = (int)i;
+        }
+        CHECK(jump_into_6 >= 0, "urgent target did not reach section 6");
+        if (jump_into_6 >= 0) {
+            const auto& it = log.items[(size_t)jump_into_6].info;
+            CHECK(it.kind == (int)btl::Kind::Jump, "entrance should be a jump");
+            CHECK(it.at < secs[2].end - 0.5, "urgent entrance waited for the section end (%.3f vs %.3f)", it.at, secs[2].end);
+            CHECK(on_grid(it.at), "urgent entrance not on the grid (%.4f)", it.at);
+        }
+        CHECK(leave_6 >= 0, "never left the hold section");
+        if (leave_6 >= 0) {
+            const auto& it = log.items[(size_t)leave_6].info;
+            CHECK(std::fabs(it.at - secs[5].end) < 1e-3, "hold section left early at %.3f (end %.3f)", it.at, secs[5].end);
+            CHECK(it.to == 6, "after the hold section the target (7) should play, got %d", it.to + 1);
+        }
+        if (clicks) {
+            check_beats(out, "phase2");
+        } else {
+            check_smooth(out, "phase2");
+        }
+    }
+
     std::printf(g_failures ? "\n%d FAILURE(S)\n" : "\nALL TESTS PASSED\n", g_failures);
     return g_failures ? 1 : 0;
 }

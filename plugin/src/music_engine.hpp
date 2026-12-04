@@ -27,6 +27,7 @@ struct Section {
     double end = 0.0;        // seconds; the section boundary (where loop/flow decisions happen)
     double loop_start = 0.0; // where a loop jumps back to (usually == start)
     bool loop = true;        // may this section repeat while waiting for the boss HP to drop?
+    bool hold = false;       // never leave this section early: it always plays to its end first
 };
 
 struct Grid {
@@ -132,7 +133,9 @@ public:
     // Starts the sequencer in `section`. `at` (seconds, source time) may start somewhere inside
     // the section instead of its beginning, e.g. a few seconds before its loop point.
     void play(int section, double fade_in, double at = -1.0);
-    void set_target(int section);
+    // urgent: move on at the next grid boundary even if the current section ends soon
+    // (normally the engine waits up to max_wait seconds for the section's natural end).
+    void set_target(int section, bool urgent = false);
     void finish(int finale_section);
     void stop(double fade);
     void preview(double start, double end);
@@ -262,6 +265,7 @@ private:
     int urgent_section_ = -1;
     Kind urgent_kind_ = Kind::None;
     int target_ = -1;
+    bool urgent_target_ = false;
     int finale_ = -1;
     bool finale_mode_ = false;
     bool ending_ = false;

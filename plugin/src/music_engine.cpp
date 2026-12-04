@@ -343,9 +343,10 @@ void MusicEngine::play(int section, double fade_in, double at) {
     push(std::move(c));
 }
 
-void MusicEngine::set_target(int section) {
+void MusicEngine::set_target(int section, bool urgent) {
     Command c{Command::SetTarget};
     c.i = section;
+    c.flag = urgent;
     push(std::move(c));
 }
 
@@ -428,6 +429,7 @@ void MusicEngine::apply(Command& c) {
     }
     case Command::SetTarget:
         target_ = c.i;
+        urgent_target_ = c.flag;
         break;
     case Command::Finish:
         if (!playing_ || preview_ || sec_.empty()) break;
@@ -475,6 +477,7 @@ void MusicEngine::apply(Command& c) {
     if (c.type == Command::Play || c.type == Command::Preview || c.type == Command::Stop || c.type == Command::Finish ||
         c.type == Command::SetSections) {
         urgent_dest_ = -1;
+        urgent_target_ = false;
     }
 }
 
@@ -554,6 +557,7 @@ MusicEngine::Plan MusicEngine::compute_plan() {
 
     if (finale_mode_) {
         if (cur_ < finale_) {
+            if (s.hold) return natural(finale_);
             if (cur_ + 1 == finale_ && contiguous(cur_, finale_) && E - L <= sec_to_frames(tp_.finale_wait)) {
                 return natural(finale_);
             }
@@ -566,7 +570,8 @@ MusicEngine::Plan MusicEngine::compute_plan() {
     const int tgt = std::clamp(target_, 0, n - 1);
     if (tgt > cur_) {
         const int dest = tp_.skip ? tgt : cur_ + 1;
-        if (E - L > max_wait) return urgent(dest, Kind::Jump);
+        if (s.hold) return natural(dest); // plays to its end, then goes straight to the target
+        if (urgent_target_ || E - L > max_wait) return urgent(dest, Kind::Jump);
         return natural(dest);
     }
 
@@ -589,6 +594,7 @@ void MusicEngine::commit(const Plan& p) {
     const int64_t L = lv.pos;
     const int from = cur_;
     urgent_dest_ = -1;
+    if (p.kind != Kind::Loop && p.dest >= target_) urgent_target_ = false;
 
     switch (p.kind) {
     case Kind::Continue:

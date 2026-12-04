@@ -129,6 +129,9 @@ local function build_world(opts)
         { { "setBGMVolume", "System.Void", { "System.Single" } }, { "getBGMVolume", "System.Single" },
           { "stopBGM", "System.Void" }, { "requestBGM", "System.Void", { "System.Int32" } } })
     deftype("app.GameManager", "via.Behavior", { { "_IsPause", "System.Boolean" }, { "_IsPauseEnable", "System.Boolean" } })
+    -- cutscene flag + decoys that must not be picked (enable flags, skip requests)
+    deftype("app.EventManager", "via.Behavior", { { "_IsPlayingEvent", "System.Boolean" }, { "_IsEventEnable", "System.Boolean" },
+        { "_EventSkipRequest", "System.Boolean" } })
     deftype("System.Void")
 
     local function character(tname, hp, maxhp)
@@ -151,6 +154,7 @@ local function build_world(opts)
     W.enemies = { W.boss }
     W.mission_no = opts.mission or 19
     W.paused = false
+    W.event = false
 
     W.player_manager = new("app.PlayerManager")
     W.player_manager.m.get_manualPlayer = function() return W.player end
@@ -163,9 +167,11 @@ local function build_world(opts)
     W.bgm.m.getBGMVolume = function() return W.bgm_volume end
     W.bgm.m.stopBGM = function() end
     W.game_manager = new("app.GameManager", { _IsPause = function() return W.paused end, _IsPauseEnable = true })
+    W.event_manager = new("app.EventManager", { _IsPlayingEvent = function() return W.event end, _IsEventEnable = true,
+        _EventSkipRequest = false })
 
     -- scene: root GameObjects carrying the managers
-    local roots = { W.mission_manager, W.bgm, W.game_manager }
+    local roots = { W.mission_manager, W.bgm, W.game_manager, W.event_manager }
     local transforms = {}
     for i, comp in ipairs(roots) do
         local go = new("via.GameObject")

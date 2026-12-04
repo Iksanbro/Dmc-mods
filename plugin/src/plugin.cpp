@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 #ifndef BTL_VERSION
-#define BTL_VERSION 100
+#define BTL_VERSION 110
 #endif
 
 namespace {
@@ -116,13 +116,15 @@ int l_clear_sections(lua_State*) {
     return 0;
 }
 
-// add_section(start, end, loop_start = start, loop = true) -> index (1-based)
+// add_section(start, end, loop_start = start, loop = true, hold = false) -> index (1-based)
+// hold: the section always plays to its end before the music moves on.
 int l_add_section(lua_State* L) {
     btl::Section s;
     s.start = num(L, 1, 0.0);
     s.end = num(L, 2, s.start);
     s.loop_start = num(L, 3, s.start);
     s.loop = boolean(L, 4, true);
+    s.hold = boolean(L, 5, false);
     lua_pushinteger(L, engine().add_section(s) + 1);
     return 1;
 }
@@ -159,8 +161,9 @@ int l_play(lua_State* L) {
     return 0;
 }
 
+// set_target(section, urgent = false): urgent moves on at the next grid boundary
 int l_set_target(lua_State* L) {
-    engine().set_target(integer(L, 1, 1) - 1);
+    engine().set_target(integer(L, 1, 1) - 1, boolean(L, 2, false));
     return 0;
 }
 

@@ -3,14 +3,18 @@
     ------------------------------------------------
     Replaces the Mission 19 boss music with "Bury the Light" and makes it adaptive:
 
-      * Dante  : the whole song plays from its beginning to its end, driven by the boss HP.
-                 Every part of the song (section) loops seamlessly on the bar grid until the
-                 boss HP drops to that section's threshold, then the music moves on (or skips
-                 ahead with a beat-matched crossfade if you are dealing damage fast).
-                 When the boss dies the song jumps to its outro.
-      * Vergil : the same system, but only from the beginning up to the end of the first
-                 chorus ("Through vacant halls ... now they remember") — the most epic part
-                 is left for Mission 20. The fight ends on that chorus.
+      * Dante  : the fight has two phases, split by the mid-fight cutscene ("Nero... is my son").
+                 Phase 1 (full HP -> cutscene): the first half of the song, intro -> chorus 1.
+                 During the cutscene the music keeps playing quietly. When the fight resumes
+                 (both brothers in Sin Devil Trigger) the music cuts on the bar grid straight
+                 into the final chorus "Bury the light deep within", plays it to the end and
+                 continues with the second half of the song. The boss's death starts the outro.
+                 Every part (section) loops seamlessly on the bar grid until the boss HP drops
+                 to its threshold, then the music moves on (or skips ahead with a beat-matched
+                 crossfade if you are dealing damage fast).
+      * Vergil : one phase, from the beginning up to the end of the first chorus
+                 ("Through vacant halls ... now they remember") — the most epic part is left
+                 for Mission 20. The fight ends on that chorus.
 
     Requires REFramework (DMC5) and the BuryTheLightAudio.dll plugin (reframework/plugins).
     Put your copy of the song into reframework/data/BuryTheLight/ (ogg / mp3 / flac / wav).
@@ -21,7 +25,8 @@ local MOD = "Bury the Light (M19)"
 local CONFIG_FILE = "BuryTheLight/config.json"
 local DIAG_FILE = "BuryTheLight/diagnostics.json"
 local AUDIO_DIR = "reframework/data/BuryTheLight/"
-local CONFIG_VERSION = 1
+local CONFIG_VERSION = 2
+local PLUGIN_MIN_VERSION = 110 -- hold sections and urgent targets (second-phase entrance)
 
 if reframework ~= nil and reframework.get_game_name ~= nil then
     local ok, game = pcall(reframework.get_game_name, reframework)
@@ -55,17 +60,29 @@ local DEFAULT_SONG = {
     { id = "outro",      name = "Outro",                                start = 504.65, ["end"] = -1,     loop = false },
 }
 
--- hp = boss HP (%) at or below which the music is allowed to move into this section.
+-- Profiles: ordered lists of song sections with a boss HP threshold each.
+--   hp   = boss HP (%) at or below which the music may move into the section. With two fight
+--          phases the percentage is measured inside the phase: phase 1 runs from full HP (100)
+--          to the mid-fight cutscene (0), phase 2 from the boss HP when the fight resumes (100)
+--          to the kill (0) - this works whether or not the game refills the HP after the cutscene.
+--   hold = the section always plays to its end before the music moves on.
+--   loop = overrides the song section's own loop flag for this entry.
+-- The last section of each phase always loops (it waits there for the cutscene / the kill).
 local DEFAULT_PROFILES = {
     dante = {
         finale = "outro",
-        sections = {
-            { id = "intro", hp = 100 }, { id = "temptation", hp = 97 }, { id = "riff", hp = 94 },
-            { id = "verse1", hp = 88 }, { id = "interlude", hp = 82 }, { id = "prechorus", hp = 77 },
-            { id = "chorus1", hp = 71 }, { id = "post1", hp = 64 }, { id = "verse2", hp = 52 },
-            { id = "bridge", hp = 45 }, { id = "breakdown", hp = 39 }, { id = "rap", hp = 33 },
-            { id = "beyond", hp = 26 }, { id = "build", hp = 18 }, { id = "final", hp = 9 },
-            { id = "outro", hp = 0 },
+        sections = { -- phase 1: from the start of the fight to the mid-fight cutscene
+            { id = "intro", hp = 100 }, { id = "temptation", hp = 95 }, { id = "riff", hp = 88 },
+            { id = "verse1", hp = 76 }, { id = "interlude", hp = 62 }, { id = "prechorus", hp = 52 },
+            { id = "chorus1", hp = 38 }, { id = "post1", hp = 18 },
+        },
+        phase2 = { -- after the cutscene: opens with the final chorus as both go Sin Devil Trigger
+            sections = {
+                { id = "final", hp = 100, loop = false, hold = true },
+                { id = "verse2", hp = 100 }, { id = "bridge", hp = 84 }, { id = "breakdown", hp = 70 },
+                { id = "rap", hp = 57 }, { id = "beyond", hp = 44 }, { id = "build", hp = 26 },
+                { id = "final", hp = 10 },
+            },
         },
     },
     vergil = {
@@ -110,9 +127,18 @@ local DEFAULT_CONFIG = {
         max_wait = 12.8, end_fade = 3.0, skip = true,
         finale_wait = 26.0,     -- boss died in the section right before the finale: let it finish if it ends within N s
     },
+    phases = {                  -- Dante: two fight phases split by the mid-fight cutscene
+        trigger = "auto",       -- auto: wait for the cutscene | hp: switch as soon as the HP threshold is reached
+        cutscene_hp = 50,       -- boss HP (%) at which the game plays the mid-fight cutscene
+        window = 15,            -- a fight interruption counts as THE cutscene if the HP is within N % above it
+        min_gap = 8,            -- ... or if it lasts at least N seconds (anywhere below 90 % HP)
+        fallback_drop = 8,      -- auto: no cutscene noticed and the HP went N % below the threshold -> phase 2
+        cutscene_volume = 0.4,  -- music volume (x) while the fight is interrupted (cutscene)
+    },
     song = deep_copy(DEFAULT_SONG),
     profiles = deep_copy(DEFAULT_PROFILES),
     advanced = {
+        cutscene_source = "",   -- "Type::member" of a cutscene flag picked in the Fight phases panel ("" = automatic)
         mission_source = "",    -- "Type::member" picked in the Detection panel ("" = automatic)
         boss_filter = "",       -- substring of the boss type / GameObject name ("" = strongest enemy)
         bgm_strategy = "auto",  -- auto | volume | stop | none
@@ -934,6 +960,109 @@ function Pause.is_paused()
 end
 
 ------------------------------------------------------------------------------------------------
+-- Cutscene flag (reflective, optional): a boolean "an event / cutscene is playing" somewhere in
+-- the game's managers. Names are guessed; in automatic mode a candidate only counts once it has
+-- been false for a while during the fight and then turns true. A specific member can be picked
+-- in the "Fight phases" panel.
+------------------------------------------------------------------------------------------------
+
+local Cutscene = { scanned_at = -1e9, candidates = {}, desc = "not scanned", active_desc = nil }
+
+local CUT_WORDS = { "event", "demo", "cutscene", "cut_scene", "movie", "cinema", "cinematic", "timeline" }
+local CUT_STATE_WORDS = { "is", "play", "active", "now", "during", "busy", "running" }
+local CUT_BAD_WORDS = { "enable", "skip", "request", "pause", "load", "reserve", "wait", "end", "finish", "disable",
+                        "can", "cancel", "debug", "first", "clear", "flag" }
+
+local function cutscene_name_ok(name)
+    local l = lower(name)
+    return has_any(l, CUT_WORDS) and has_any(l, CUT_STATE_WORDS) and not has_any(l, CUT_BAD_WORDS)
+end
+
+function Cutscene.scan()
+    Cutscene.scanned_at = now()
+    local found, seen = {}, {}
+    local sources = guessed_singletons({ "app.EventManager", "app.DemoManager", "app.CutSceneManager", "app.CutsceneManager",
+        "app.MovieManager", "app.EventSystemManager", "app.TimelineManager", "app.GameManager", "app.PlayerManager" })
+    for _, c in ipairs(scene_root_components(function(tn)
+        local l = lower(tn)
+        return tn:find("^app%.") ~= nil and has_any(l, { "event", "demo", "cutscene", "movie", "timeline" })
+    end, 3000)) do
+        sources[#sources + 1] = c
+    end
+    for _, src in ipairs(sources) do
+        local okt, td = pcall(src.obj.get_type_definition, src.obj)
+        if okt and td ~= nil then
+            each_field(td, function(f)
+                local okft, ft = pcall(f.get_type, f)
+                local n = f:get_name()
+                if okft and td_name(ft) == "System.Boolean" and cutscene_name_ok(n) then
+                    local id = src.type .. "::" .. n
+                    if not seen[id] and #found < 24 then
+                        seen[id] = true
+                        found[#found + 1] = { id = id, obj = src.obj, kind = "field", name = n }
+                    end
+                end
+            end)
+            each_method(td, function(m)
+                local name, np, rt, st = method_info(m)
+                if np == 0 and not st and td_name(rt) == "System.Boolean" and cutscene_name_ok(name) then
+                    local id = src.type .. "::" .. name .. "()"
+                    if not seen[id] and #found < 24 then
+                        seen[id] = true
+                        found[#found + 1] = { id = id, obj = src.obj, kind = "method", name = name }
+                    end
+                end
+            end)
+        end
+    end
+    Cutscene.candidates = found
+    Cutscene.desc = #found > 0 and (#found .. " candidate flag(s)") or "no candidate flags found"
+end
+
+function Cutscene.read(c)
+    local v
+    if c.kind == "field" then v = safe_field(c.obj, c.name) else v = safe_call(c.obj, c.name) end
+    if type(v) ~= "boolean" then return nil end
+    return v
+end
+
+-- Called by the fight state machine every step while a fight is running.
+function Cutscene.active(t)
+    Cutscene.active_desc = nil
+    local chosen = cfg.advanced.cutscene_source or ""
+    if chosen == "none" then return false end
+    if t - Cutscene.scanned_at > 60 and (#Cutscene.candidates == 0 or chosen ~= "") then Cutscene.scan() end
+    for _, c in ipairs(Cutscene.candidates) do
+        local v = Cutscene.read(c)
+        c.value = v
+        if chosen ~= "" then
+            if c.id == chosen and v == true then
+                Cutscene.active_desc = c.id
+                return true
+            end
+        elseif v == false then
+            c.false_since = c.false_since or t
+        elseif v == true then
+            -- automatic: only a flag that was false for 10 s of fighting and then turned on
+            if c.false_since ~= nil and t - c.false_since >= 10 then
+                c.armed_true = true
+            end
+            if c.armed_true then
+                Cutscene.active_desc = c.id
+                return true
+            end
+            c.false_since = nil
+        end
+        if v ~= true then c.armed_true = nil end
+    end
+    return false
+end
+
+function Cutscene.reset_baseline()
+    for _, c in ipairs(Cutscene.candidates) do c.false_since, c.armed_true = nil, nil end
+end
+
+------------------------------------------------------------------------------------------------
 -- Track (plugin side)
 ------------------------------------------------------------------------------------------------
 
@@ -1008,47 +1137,78 @@ local function song_by_id()
     return m
 end
 
--- Ordered list of { song section, hp } for a profile.
-local function profile_sections(profile)
+local function has_phase2(profile)
+    local p = cfg.profiles[profile]
+    return p ~= nil and type(p.phase2) == "table" and type(p.phase2.sections) == "table" and #p.phase2.sections > 0
+end
+
+-- Engine layout of a profile: phase 1 sections, phase 2 sections, then the finale (unless the
+-- last section already is the finale). Entries: { song, hp, id, entry, phase, hold, loop, finale }.
+local function profile_layout(profile)
     local p = cfg.profiles[profile]
     local byid = song_by_id()
-    local out = {}
+    local out = { list = {}, last1 = 0, first2 = nil, last2 = nil, finale = nil }
     if p == nil then return out end
-    for _, e in ipairs(p.sections) do
+    local function add(e, phase)
         local s = byid[e.id]
-        if s ~= nil then out[#out + 1] = { song = s, hp = e.hp, id = e.id, entry = e } end
+        if s == nil then return end
+        local loop = s.loop == true
+        if e.loop ~= nil then loop = e.loop == true end
+        out.list[#out.list + 1] = { song = s, hp = e.hp or 0, id = e.id, entry = e, phase = phase, hold = e.hold == true, loop = loop }
+    end
+    for _, e in ipairs(p.sections or {}) do add(e, 1) end
+    out.last1 = #out.list
+    if has_phase2(profile) then
+        for _, e in ipairs(p.phase2.sections) do add(e, 2) end
+        if #out.list > out.last1 then
+            out.first2, out.last2 = out.last1 + 1, #out.list
+        end
+    end
+    local n = #out.list
+    if n > 0 and out.list[n].id == p.finale then
+        out.finale = n
+    elseif byid[p.finale] ~= nil then
+        add({ id = p.finale, hp = 0, loop = false }, 3)
+        out.finale = #out.list
+    else
+        out.finale = n
+    end
+    if out.finale and out.list[out.finale] then out.list[out.finale].finale = true end
+    -- the last section of each phase waits there (for the cutscene / the kill): it must loop
+    for _, i in ipairs({ out.last1, out.last2 }) do
+        local e = out.list[i]
+        if e ~= nil and not e.finale then e.loop = true end
     end
     return out
 end
 
+-- Ordered list of sections in engine order (kept for the UI and the tests).
+local function profile_sections(profile)
+    return profile_layout(profile).list
+end
+
 local function finale_index(profile)
-    local p = cfg.profiles[profile]
-    local secs = profile_sections(profile)
-    for i, e in ipairs(secs) do
-        if p and e.id == p.finale then return i end
-    end
-    return #secs
+    return profile_layout(profile).finale or 0
 end
 
 function Track.configure(profile)
-    local secs = profile_sections(profile)
+    local lay = profile_layout(profile)
     local len = A.length()
     local off = cfg.offset or 0
     A.clear_sections()
-    for _, e in ipairs(secs) do
+    for _, e in ipairs(lay.list) do
         local s = e.song
         local start = s.start + off
         local stop = s["end"]
         if stop == nil or stop < 0 then stop = len else stop = stop + off end
         if len > 0 then stop = math.min(stop, len) end
         local loop_start = (s.loop_start or s.start) + off
-        A.add_section(start, stop, loop_start, s.loop == true)
+        A.add_section(start, stop, loop_start, e.loop == true, e.hold == true)
     end
     local g = cfg.grid
     A.set_grid(g.bpm, g.beats_per_bar, g.origin + off, g.quant_bars)
     local t = cfg.transitions
     A.set_transitions(t.loop_pre, t.loop_post, t.jump_pre, t.jump_post, t.max_wait, t.end_fade, t.skip, t.finale_wait or 26.0)
-    A.set_volume(cfg.volume)
     A.set_mute_unfocused(cfg.mute_unfocused)
     Track.configured = profile
     Track.dirty = false
@@ -1065,25 +1225,50 @@ end
 ------------------------------------------------------------------------------------------------
 
 local State = {
-    phase = "idle",        -- idle | armed | fight | defeated | done | player_dead
+    phase = "idle",        -- idle | armed | fight | intermission | defeated | done | player_dead
     profile = nil,
     char = nil, char_type = "",
     mission = nil,
     boss_frac = nil, min_frac = 1.0,
     target = 0,
+    fight_phase = 1,       -- 1 = before the mid-fight cutscene, 2 = after it
+    phase2_start = nil,    -- boss HP (fraction) when phase 2 began
+    phase2_reached = false,
+    entering2 = false,     -- waiting for the engine to enter the first phase-2 section
+    inter = nil,           -- { since, reason } while the fight is interrupted (cutscene)
+    gap_since = nil, gap_clear_since = nil,
+    cutscene_pending_at = nil,
+    cutscene_seen = nil,   -- { hp, gap, why } of the last detected cutscene
+    duck = 1.0, duck_target = 1.0, applied_volume = nil,
     present_since = nil, lost_since = nil, defeated_at = nil, done_at = nil, idle_since = nil,
     paused = false,
     reason = "",
 }
 
-local Test = { enabled = false, profile = "dante", hp = 100.0, running = false, dead = false }
+local Test = { enabled = false, profile = "dante", hp = 100.0, running = false, dead = false, cutscene = false }
 
-local function target_for(profile, frac)
-    local secs = profile_sections(profile)
-    local pct = frac * 100.0
-    local t = 1
-    for i, e in ipairs(secs) do
-        if pct <= (e.hp or 0) + 1e-6 then t = i end
+local function cut_frac()
+    return math.max(0.0, math.min(0.99, (cfg.phases.cutscene_hp or 50) / 100.0))
+end
+
+-- Target section for a boss HP fraction, inside the current fight phase.
+local function target_for(profile, frac, phase, start2)
+    local lay = profile_layout(profile)
+    phase = phase or State.fight_phase or 1
+    if lay.first2 == nil then phase = 1 end
+    local lo, hi, pct
+    if phase == 2 then
+        lo, hi = lay.first2, lay.last2
+        local s2 = start2 or State.phase2_start or cut_frac()
+        pct = s2 > 0 and frac / s2 * 100.0 or 0.0
+    else
+        lo, hi = 1, lay.last1
+        local c = lay.first2 and cut_frac() or 0.0
+        pct = (frac - c) / (1.0 - c) * 100.0
+    end
+    local t = lo
+    for i = lo, hi do
+        if pct <= (lay.list[i].hp or 0) + 1e-6 then t = i end
     end
     return t
 end
@@ -1096,27 +1281,164 @@ local function set_phase(p, reason)
     State.reason = reason or ""
 end
 
-local function start_music(frac)
-    local t = target_for(State.profile, frac)
-    State.target = t
+-- Music volume: user volume x duck (the duck lowers the music during cutscenes).
+-- dt = seconds since the last call: the duck glides over ~1.2 s.
+local function apply_volume(dt)
+    if A == nil then return end
+    local d = State.duck_target - State.duck
+    local step = (dt or 0.1) / 1.2
+    if math.abs(d) <= step then State.duck = State.duck_target else State.duck = State.duck + (d > 0 and step or -step) end
+    local v = cfg.volume * State.duck
+    if State.applied_volume == nil or math.abs(v - State.applied_volume) > 1e-4 then
+        A.set_volume(v)
+        State.applied_volume = v
+    end
+end
+
+local function set_duck(v, immediate)
+    State.duck_target = v
+    if immediate then
+        State.duck = v
+        apply_volume(0)
+    end
+end
+
+local function begin_phase2_state(frac)
+    State.fight_phase = 2
+    State.phase2_start = math.max(frac, 0.01)
+    State.phase2_reached = true
     State.min_frac = frac
-    A.play(t, cfg.fade_in)
-    A.set_target(t)
+end
+
+-- force_phase: nil = decide from the HP and the history of this fight
+local function start_music(frac, force_phase)
+    local profile = State.profile
+    local lay = profile_layout(profile)
+    State.inter, State.gap_since, State.gap_clear_since = nil, nil, nil
+    set_duck(1.0, true)
+    local phase = force_phase
+    if phase == nil then
+        phase = 1
+        if lay.first2 ~= nil then
+            local pending = State.cutscene_pending_at ~= nil and now() - State.cutscene_pending_at < 120
+            if pending then
+                phase = 2 -- the mid-fight cutscene ran while the player object was gone
+            elseif frac >= 0.99 then
+                State.phase2_reached = false -- a fresh fight
+            elseif frac <= cut_frac() + 1e-6 or State.phase2_reached then
+                phase = 2
+            end
+        end
+    end
+    State.cutscene_pending_at = nil
+    if phase == 2 and lay.first2 ~= nil then
+        begin_phase2_state(frac)
+        State.entering2 = false
+        State.target = lay.first2 -- a fresh start in phase 2 opens with its first section
+        A.play(lay.first2, cfg.fade_in)
+        A.set_target(lay.first2)
+    else
+        State.fight_phase = 1
+        State.phase2_start = nil
+        State.entering2 = false
+        State.min_frac = frac
+        local t = target_for(profile, frac, 1)
+        State.target = t
+        A.play(t, cfg.fade_in)
+        A.set_target(t)
+    end
     Silencer.engage()
-    set_phase("fight", string.format("boss HP %.0f%%", frac * 100))
+    if Cutscene.scanned_at < 0 or now() - Cutscene.scanned_at > 60 then pcall(Cutscene.scan) end
+    Cutscene.reset_baseline()
+    set_phase("fight", string.format("boss HP %.0f%%%s", frac * 100, State.fight_phase == 2 and ", second phase" or ""))
+end
+
+-- The mid-fight cutscene is over (or was skipped): cut into the second phase on the bar grid.
+local function enter_phase2(frac, why)
+    local lay = profile_layout(State.profile)
+    if lay.first2 == nil then return end
+    begin_phase2_state(frac)
+    State.inter, State.gap_since, State.gap_clear_since = nil, nil, nil
+    State.target = lay.first2
+    set_duck(1.0)
+    if A.is_playing() and A.section() < lay.first2 then
+        State.entering2 = true
+        A.set_target(lay.first2, true)
+    else
+        State.entering2 = false
+        A.play(lay.first2, 0.3)
+        A.set_target(lay.first2)
+    end
+    log_info("second phase: " .. why)
+    set_phase("fight", "second phase: " .. why)
+end
+
+local function enter_intermission(t, reason)
+    State.inter = { since = State.gap_since or t, reason = reason }
+    set_duck(cfg.phases.cutscene_volume or 0.4)
+    set_phase("intermission", reason)
+end
+
+local function leave_intermission(frac, dur)
+    local lay = profile_layout(State.profile)
+    local reason = State.inter and State.inter.reason or "?"
+    State.inter, State.gap_since, State.gap_clear_since = nil, nil, nil
+    set_duck(1.0)
+    if lay.first2 ~= nil and State.fight_phase == 1 and cfg.phases.trigger ~= "hp" then
+        local near = State.min_frac <= cut_frac() + (cfg.phases.window or 15) / 100.0
+        local long = dur >= (cfg.phases.min_gap or 8) and State.min_frac <= 0.9
+        if near or long then
+            State.cutscene_seen = { hp = State.min_frac * 100, gap = dur, why = reason }
+            enter_phase2(frac, string.format("cutscene (%s, %.0f s) at boss HP %.0f%%", reason, dur, State.min_frac * 100))
+            return
+        end
+    end
+    set_phase("fight", string.format("fight resumed after %.1f s (%s)", dur, reason))
 end
 
 local function stop_music(fade, phase, reason)
     if A ~= nil then A.stop(fade or cfg.stop_fade) end
     Silencer.release()
+    State.inter, State.gap_since, State.gap_clear_since = nil, nil, nil
+    set_duck(1.0, true)
     set_phase(phase or "idle", reason)
 end
 
 local function on_defeat()
     State.defeated_at = now()
     State.finale_started_at = nil
+    State.inter = nil
+    set_duck(1.0)
     A.finish(finale_index(State.profile))
     set_phase("defeated", "boss defeated")
+end
+
+local function update_target(profile)
+    local lay = profile_layout(profile)
+    if State.fight_phase == 2 and State.entering2 then
+        if A.section() >= (lay.first2 or 0) then State.entering2 = false else return end
+    end
+    local tg = target_for(profile, State.min_frac)
+    if tg ~= State.target then
+        State.target = tg
+        A.set_target(tg)
+    end
+end
+
+-- The player object can vanish during a cutscene: keep the fight alive for a while.
+local function player_gap(t)
+    if State.phase == "fight" then
+        State.gap_since = State.gap_since or t
+        if t - State.gap_since < 0.5 then return end
+        enter_intermission(t, "player not visible")
+    end
+    if State.inter ~= nil and t - State.inter.since > 45 then
+        local lay = profile_layout(State.profile)
+        if lay.first2 ~= nil and State.fight_phase == 1 and State.min_frac <= cut_frac() + (cfg.phases.window or 15) / 100.0 then
+            State.cutscene_pending_at = t -- the fight will resume in phase 2
+        end
+        stop_music(cfg.stop_fade, "idle", "player gone for too long")
+    end
 end
 
 -- One detection/update step (10 Hz).
@@ -1126,16 +1448,16 @@ local function step()
 
     -- context ------------------------------------------------------------------------------
     local profile, in_mission, boss = nil, false, nil
-    local player_dead = false
+    local player_dead, player = false, nil
 
     if Test.enabled then
         profile = Test.profile
         in_mission = Test.running
         if in_mission then boss = { frac = Test.dead and 0 or Test.hp / 100.0, label = "test boss" } end
     else
-        local player = Player.get()
+        player = Player.get()
         local ch, tn = Player.character(player)
-        State.char, State.char_type = ch, tn
+        if player ~= nil then State.char, State.char_type = ch, tn end
         if ch == "dante" and cfg.play_as_dante then profile = "dante" end
         if ch == "vergil" and cfg.play_as_vergil then profile = "vergil" end
         local mission = nil
@@ -1163,10 +1485,21 @@ local function step()
     end
 
     if profile == nil or not in_mission then
+        if not Test.enabled and player == nil and (State.phase == "fight" or State.phase == "intermission")
+            and not State.paused and State.profile ~= nil then
+            player_gap(t)
+            apply_volume(0.1)
+            return
+        end
         if State.phase ~= "idle" then stop_music(cfg.stop_fade, "idle", "left the mission / other character") end
         State.profile = nil
         State.player_seen_alive = false
         State.assumed_max = nil
+        if player ~= nil or Test.enabled then
+            -- really somewhere else (not a cutscene): forget this fight's history
+            State.phase2_reached = false
+            State.cutscene_pending_at = nil
+        end
         State.idle_since = State.idle_since or t
         if Track.opened and not Test.enabled and t - State.idle_since > 60 then Track.close() end
         return
@@ -1176,6 +1509,7 @@ local function step()
     if State.profile ~= profile then
         if State.phase ~= "idle" then stop_music(0.5, "idle", "character changed") end
         State.profile = profile
+        State.phase2_reached = false
     end
     if not Track.ready_for(profile) then return end
 
@@ -1198,35 +1532,80 @@ local function step()
         else
             State.present_since = nil
         end
-    elseif phase == "fight" then
+    elseif phase == "fight" or phase == "intermission" then
         Silencer.update()
         if player_dead then
+            State.cutscene_pending_at = nil
             stop_music(cfg.stop_fade, "player_dead", "player died")
             return
         end
-        if boss ~= nil then
-            State.lost_since = nil
-            if boss.frac <= 0 then
-                on_defeat()
-            elseif boss.frac > State.min_frac + (cfg.retry_reset_jump or 25) / 100.0 then
-                -- HP went up a lot: retry / checkpoint restart -> start over from the matching section
-                start_music(boss.frac)
+        if boss == nil and State.min_frac <= 0.03 then
+            on_defeat() -- boss vanished at (almost) zero HP: killed
+            return
+        end
+        if boss ~= nil and boss.frac <= 0 then
+            on_defeat()
+            return
+        end
+        -- is the fight interrupted (cutscene)? ----------------------------------------------
+        local gap = nil
+        if Test.enabled then
+            if Test.cutscene then gap = "test cutscene" end
+        elseif boss == nil then
+            gap = "boss not visible"
+        elseif not paused and Cutscene.active(t) then
+            gap = "cutscene flag " .. tostring(Cutscene.active_desc)
+        end
+        if gap ~= nil then
+            State.gap_clear_since = nil
+            State.gap_since = State.gap_since or t
+            if phase == "fight" then
+                if t - State.gap_since >= 0.5 then enter_intermission(t, gap) end
             else
-                State.min_frac = math.min(State.min_frac, boss.frac)
-                local tg = target_for(profile, State.min_frac)
-                if tg ~= State.target then
-                    State.target = tg
-                    A.set_target(tg)
+                State.inter.reason = gap
+                if t - State.inter.since > (boss == nil and 120 or 240) then
+                    stop_music(cfg.stop_fade, "armed", "fight interrupted for too long (" .. gap .. ")")
                 end
             end
-        else
-            State.lost_since = State.lost_since or t
-            if State.min_frac <= 0.03 then
-                on_defeat() -- boss vanished at (almost) zero HP: killed
-            elseif t - State.lost_since > 3.0 then
-                stop_music(cfg.stop_fade, "armed", "boss lost (loading / retry)")
+            apply_volume(0.1)
+            return
+        end
+        State.gap_since = nil
+        if phase == "intermission" then
+            State.gap_clear_since = State.gap_clear_since or t
+            if t - State.gap_clear_since >= 0.3 then
+                leave_intermission(boss.frac, State.gap_clear_since - State.inter.since)
+            end
+            apply_volume(0.1)
+            return
+        end
+
+        -- normal fight update ---------------------------------------------------------------
+        local frac = boss.frac
+        local lay = profile_layout(profile)
+        local c = cut_frac()
+        local window = (cfg.phases.window or 15) / 100.0
+        if frac > State.min_frac + (cfg.retry_reset_jump or 25) / 100.0 then
+            if lay.first2 ~= nil and State.fight_phase == 1 and State.min_frac <= c + window then
+                State.cutscene_seen = { hp = State.min_frac * 100, gap = 0, why = "HP refill" }
+                enter_phase2(frac, string.format("boss HP refilled (%.0f%% -> %.0f%%)", State.min_frac * 100, frac * 100))
+            elseif State.fight_phase == 2 and math.abs(frac - (State.phase2_start or -1)) <= 0.03 then
+                start_music(frac, 2) -- checkpoint at the start of phase 2
+            else
+                start_music(frac) -- retry / checkpoint restart
+            end
+            apply_volume(0.1)
+            return
+        end
+        if lay.first2 ~= nil and State.fight_phase == 1 then
+            if cfg.phases.trigger == "hp" and frac <= c then
+                enter_phase2(frac, string.format("boss HP reached %.0f%%", c * 100))
+            elseif cfg.phases.trigger ~= "hp" and frac <= c - (cfg.phases.fallback_drop or 8) / 100.0 then
+                enter_phase2(frac, string.format("no cutscene noticed, boss HP %.0f%%", frac * 100))
             end
         end
+        State.min_frac = math.min(State.min_frac, frac)
+        update_target(profile)
     elseif phase == "defeated" then
         Silencer.update()
         -- the finale is entered on the next bar-grid boundary: measure its length from there
@@ -1240,6 +1619,7 @@ local function step()
         if not A.is_playing() then
             Silencer.release()
             State.done_at = t
+            State.phase2_reached = false
             set_phase("done", "finale finished")
         end
     elseif phase == "done" then
@@ -1253,6 +1633,7 @@ local function step()
             set_phase("armed", "player is back")
         end
     end
+    apply_volume(0.1)
 end
 
 ------------------------------------------------------------------------------------------------
@@ -1287,7 +1668,13 @@ local function diagnostics()
     report.bgm = Silencer.desc
     Pause.scan()
     report.pause = Pause.desc
-    report.state = { phase = State.phase, reason = State.reason, profile = State.profile, mission = State.mission }
+    Cutscene.scan()
+    report.cutscene_flags = {}
+    for _, c in ipairs(Cutscene.candidates) do
+        report.cutscene_flags[#report.cutscene_flags + 1] = { id = c.id, value = Cutscene.read(c) }
+    end
+    report.state = { phase = State.phase, reason = State.reason, profile = State.profile, mission = State.mission,
+                     fight_phase = State.fight_phase, phase2_start = State.phase2_start, cutscene_seen = State.cutscene_seen }
     pcall(json.dump_file, DIAG_FILE, report, 4)
     return report
 end
@@ -1342,6 +1729,10 @@ local function draw_status()
         imgui.text_colored("BuryTheLightAudio.dll is not loaded: copy it into reframework/plugins and restart the game.", COLOR_ERR)
         return
     end
+    if (A.version() or 0) < PLUGIN_MIN_VERSION then
+        imgui.text_colored(string.format("BuryTheLightAudio.dll is outdated (version %s, need %d): copy the new DLL from the mod into reframework/plugins.",
+            tostring(A.version()), PLUGIN_MIN_VERSION), COLOR_WARN)
+    end
     local st = Track.opened and A.status() or Track.status
     local ttxt = STATUS_TEXT[st] or tostring(st)
     imgui.text("Track: " .. (Track.path or "(not found)") .. "  -  " .. ttxt ..
@@ -1354,6 +1745,12 @@ local function draw_status()
         State.phase, char, tostring(State.mission or "?"),
         State.boss_frac and string.format("%.1f%%", State.boss_frac * 100) or "-"))
     if State.reason ~= "" then imgui.text("  " .. State.reason) end
+    if State.profile ~= nil and has_phase2(State.profile) and State.phase ~= "idle" then
+        imgui.text(string.format("Fight phase: %d%s%s", State.fight_phase,
+            State.fight_phase == 2 and string.format(" (started at boss HP %.0f%%)", (State.phase2_start or 0) * 100) or
+                string.format(" (cutscene expected at boss HP %.0f%%)", cut_frac() * 100),
+            State.duck < 0.999 and string.format("   music at %.0f%%", State.duck * 100) or ""))
+    end
     if A.is_playing() then
         local secs = profile_sections(Track.configured or State.profile or "dante")
         local cur = A.section()
@@ -1375,10 +1772,10 @@ local function draw_general()
     c3, cfg.mute_game_bgm = imgui.checkbox("Silence the game's own BGM during the fight", cfg.mute_game_bgm)
     c4, cfg.pause_with_game = imgui.checkbox("Pause with the game", cfg.pause_with_game)
     c5, cfg.mute_unfocused = imgui.checkbox("Pause when the game window is not focused", cfg.mute_unfocused)
-    c6, cfg.play_as_dante = imgui.checkbox("Dante (full song)", cfg.play_as_dante)
+    c6, cfg.play_as_dante = imgui.checkbox("Dante (full song, two phases)", cfg.play_as_dante)
     imgui.same_line()
     c7, cfg.play_as_vergil = imgui.checkbox("Vergil (up to the end of chorus 1)", cfg.play_as_vergil)
-    if c2 and A then A.set_volume(cfg.volume) end
+    if c2 and A then apply_volume(0) end
     if c5 and A then A.set_mute_unfocused(cfg.mute_unfocused) end
     if c3 and not cfg.mute_game_bgm then Silencer.release() end
     local c8, fm = imgui.drag_float("Finale max length (s, 0 = to the end)", cfg.finale_max_seconds, 1.0, 0, 600, "%.0f")
@@ -1404,14 +1801,21 @@ local function draw_test()
     end
     local _
     _, Test.hp = imgui.slider_float("Simulated boss HP %", Test.hp, 0.0, 100.0, "%.1f")
+    if Test.profile == "dante" and has_phase2("dante") then
+        imgui.text(string.format("Dante: the mid-fight cutscene is expected at %.0f%% HP. Press \"Cutscene\" there, then \"End cutscene\":", cut_frac() * 100))
+        imgui.text("the music ducks, then cuts into the final chorus. Raising the HP afterwards simulates a refill.")
+    end
     if imgui.button("Start fight") then
-        Test.enabled, Test.running, Test.dead = true, true, false
+        Test.enabled, Test.running, Test.dead, Test.cutscene = true, true, false, false
         Test.hp = 100.0
+        State.phase2_reached = false
         State.present_since = nil
         if State.phase ~= "idle" then stop_music(0.3, "idle", "test restart") end
     end
     imgui.same_line()
     if imgui.button("-10% HP") then Test.hp = math.max(0.5, Test.hp - 10) end
+    imgui.same_line()
+    if imgui.button(Test.cutscene and "End cutscene" or "Cutscene") then Test.cutscene = not Test.cutscene end
     imgui.same_line()
     if imgui.button("Kill boss") then Test.dead = true end
     imgui.same_line()
@@ -1422,51 +1826,74 @@ local function draw_test()
     imgui.tree_pop()
 end
 
+local PHASE_HEADERS = {
+    [1] = "Phase 1 - before the mid-fight cutscene (HP %% inside the phase: 100 = full, 0 = cutscene at %.0f%%)",
+    [2] = "Phase 2 - after the cutscene (HP %% inside the phase: 100 = boss HP when the fight resumes, 0 = dead)",
+    [3] = "Finale - played when the boss dies",
+}
+
 local function draw_sections()
     if not imgui.tree_node("Song sections & boss HP thresholds") then return end
     local _
-    _, ui.profile_idx = imgui.combo("Profile", ui.profile_idx, { "Dante (full song)", "Vergil (to end of chorus 1)" })
+    _, ui.profile_idx = imgui.combo("Profile", ui.profile_idx, { "Dante (two phases)", "Vergil (to end of chorus 1)" })
     local profile = PROFILE_NAMES[ui.profile_idx]
     local p = cfg.profiles[profile]
-    local secs = profile_sections(profile)
+    local lay = profile_layout(profile)
     local any = false
-    imgui.text("hp = the boss HP (%) at which the music may move into the section; loop = repeats until then.")
-    for i, e in ipairs(secs) do
+    imgui.text("hp = the boss HP (%) at which the music may move into the section; loop = repeats until then;")
+    imgui.text("hold = always plays to its end first. The last section of a phase always loops.")
+    local shown_phase = nil
+    for i, e in ipairs(lay.list) do
         local s = e.song
+        local ph = e.finale and e.phase == 3 and 3 or e.phase
+        if lay.first2 ~= nil and ph ~= shown_phase then
+            imgui.text(string.format(PHASE_HEADERS[ph], cut_frac() * 100))
+            shown_phase = ph
+        end
         imgui.push_id(profile .. i)
-        local label = string.format("%2d. %-34s %s - %s", i, s.name, fmt_time(s.start + cfg.offset),
-            (s["end"] or -1) < 0 and "end" or fmt_time(s["end"] + cfg.offset))
+        local flags = (e.loop and " loop" or "") .. (e.hold and " hold" or "") .. (e.finale and " FINALE" or "")
+        local label = string.format("%2d. %-34s %s - %s %s", i, s.name, fmt_time(s.start + cfg.offset),
+            (s["end"] or -1) < 0 and "end" or fmt_time(s["end"] + cfg.offset), flags)
         if imgui.tree_node_str_id(profile .. "_sec" .. i, label) then
-            local c1, c2, c3, c4, c5
-            c1, s.start = imgui.drag_float("start (s)", s.start, 0.01, 0, 2000, "%.3f")
-            c2, s["end"] = imgui.drag_float("end (s, -1 = end of file)", s["end"], 0.01, -1, 2000, "%.3f")
-            c3, s.loop = imgui.checkbox("loop while waiting", s.loop == true)
+            local c = {}
+            c[1], s.start = imgui.drag_float("start (s)", s.start, 0.01, 0, 2000, "%.3f")
+            c[2], s["end"] = imgui.drag_float("end (s, -1 = end of file)", s["end"], 0.01, -1, 2000, "%.3f")
+            if e.entry.loop ~= nil then
+                c[3], e.entry.loop = imgui.checkbox("loop while waiting (this entry)", e.entry.loop == true)
+            else
+                c[3], s.loop = imgui.checkbox("loop while waiting", s.loop == true)
+            end
             local ls = s.loop_start or s.start
-            c4, ls = imgui.drag_float("loop start (s)", ls, 0.01, 0, 2000, "%.3f")
-            if c4 then s.loop_start = ls end
-            c5, e.entry.hp = imgui.slider_float("boss HP threshold %", e.hp, 0, 100, "%.0f")
+            c[4], ls = imgui.drag_float("loop start (s)", ls, 0.01, 0, 2000, "%.3f")
+            if c[4] then s.loop_start = ls end
+            if e.phase ~= 3 then
+                c[5], e.entry.hp = imgui.slider_float("boss HP threshold %", e.hp, 0, 100, "%.0f")
+                c[6], e.entry.hold = imgui.checkbox("hold: always play to the end before moving on", e.entry.hold == true)
+            end
             local bar = 60.0 / cfg.grid.bpm * cfg.grid.beats_per_bar
-            if imgui.button("start -1 bar") then s.start = s.start - bar; c1 = true end
+            if imgui.button("start -1 bar") then s.start = s.start - bar; c[1] = true end
             imgui.same_line()
-            if imgui.button("start +1 bar") then s.start = s.start + bar; c1 = true end
+            if imgui.button("start +1 bar") then s.start = s.start + bar; c[1] = true end
             imgui.same_line()
-            if imgui.button("end -1 bar") and s["end"] > 0 then s["end"] = s["end"] - bar; c2 = true end
+            if imgui.button("end -1 bar") and s["end"] > 0 then s["end"] = s["end"] - bar; c[2] = true end
             imgui.same_line()
-            if imgui.button("end +1 bar") and s["end"] > 0 then s["end"] = s["end"] + bar; c2 = true end
-            local live = (State.phase == "fight" or State.phase == "defeated") and not Test.enabled
+            if imgui.button("end +1 bar") and s["end"] > 0 then s["end"] = s["end"] + bar; c[2] = true end
+            local live = (State.phase == "fight" or State.phase == "intermission" or State.phase == "defeated") and not Test.enabled
             if live then imgui.text("(previews are disabled during a fight)") end
             if not live and imgui.button("Preview start") and A then
+                apply_volume(0)
                 A.preview(math.max(0, s.start + cfg.offset - 3), s.start + cfg.offset + 8)
             end
             imgui.same_line()
             if not live and imgui.button("Preview loop seam") and A and Track.ready_for(profile) then
                 local stop = (s["end"] or -1) < 0 and A.length() or (s["end"] + cfg.offset)
+                apply_volume(0)
                 A.play(i, 0.05, math.max(0, stop - 5))
                 A.set_target(i)
             end
             imgui.same_line()
             if imgui.button("Stop preview") and A then A.stop(0.3) end
-            if changed_any(c1, c2, c3, c4, c5) then any = true end
+            for k = 1, 6 do any = any or c[k] == true end
             imgui.tree_pop()
         end
         imgui.pop_id()
@@ -1481,6 +1908,50 @@ local function draw_sections()
         Track.dirty = true
         save_config()
     end
+    imgui.tree_pop()
+end
+
+local function draw_phases()
+    if not imgui.tree_node("Fight phases (Dante: mid-fight cutscene)") then return end
+    local ph = cfg.phases
+    local c = {}
+    local modes = { "auto", "hp" }
+    local mi = ph.trigger == "hp" and 2 or 1
+    c[1], mi = imgui.combo("Switch to phase 2", mi, { "after the cutscene (auto-detect)", "as soon as the HP threshold is reached" })
+    if c[1] then ph.trigger = modes[mi] end
+    c[2], ph.cutscene_hp = imgui.slider_float("Boss HP at the mid-fight cutscene (%)", ph.cutscene_hp, 5, 95, "%.0f")
+    c[3], ph.cutscene_volume = imgui.slider_float("Music volume during the cutscene (x)", ph.cutscene_volume, 0, 1, "%.2f")
+    c[4], ph.window = imgui.slider_float("Interruption counts as the cutscene within N % above it", ph.window, 0, 50, "%.0f")
+    c[5], ph.min_gap = imgui.slider_float("... or if it lasts at least (s)", ph.min_gap, 1, 60, "%.0f")
+    c[6], ph.fallback_drop = imgui.slider_float("No cutscene noticed: phase 2 when HP is N % below the threshold", ph.fallback_drop, 0, 50, "%.0f")
+    if State.cutscene_seen then
+        local cs = State.cutscene_seen
+        imgui.text(string.format("Last cutscene: boss HP %.0f%%, %.0f s, via %s", cs.hp or 0, cs.gap or 0, tostring(cs.why)))
+        imgui.same_line()
+        if imgui.button("Use this HP") then ph.cutscene_hp = math.floor((cs.hp or ph.cutscene_hp) + 0.5); c[7] = true end
+    else
+        imgui.text("No cutscene detected yet in this session.")
+    end
+    imgui.text("Cutscene flag: " .. Cutscene.desc .. (Cutscene.active_desc and ("  ACTIVE: " .. Cutscene.active_desc) or ""))
+    local names, sel = { "automatic", "none (do not use flags)" }, 1
+    if cfg.advanced.cutscene_source == "none" then sel = 2 end
+    for i, cand in ipairs(Cutscene.candidates) do
+        names[#names + 1] = string.format("%s = %s", cand.id, tostring(Cutscene.read(cand)))
+        if cfg.advanced.cutscene_source == cand.id then sel = i + 2 end
+    end
+    local ch, v = imgui.combo("Cutscene flag member", sel, names)
+    if ch then
+        cfg.advanced.cutscene_source = v == 1 and "" or (v == 2 and "none" or Cutscene.candidates[v - 2].id)
+        c[8] = true
+    end
+    if imgui.button("Rescan cutscene flags") then pcall(Cutscene.scan) end
+    local any = false
+    for k = 1, 8 do any = any or c[k] == true end
+    if imgui.button("Reset phases to defaults") then
+        cfg.phases = deep_copy(DEFAULT_CONFIG.phases)
+        any = true
+    end
+    if any then save_config() end
     imgui.tree_pop()
 end
 
@@ -1575,6 +2046,7 @@ if re ~= nil and imgui ~= nil then
             draw_status()
             draw_general()
             draw_test()
+            draw_phases()
             draw_sections()
             draw_sync()
             draw_detection()
@@ -1593,4 +2065,5 @@ end
 -- exported for the offline tests
 return { State = State, Test = Test, HP = HP, Mission = Mission, Boss = Boss, Silencer = Silencer,
          Track = Track, cfg = cfg, target_for = target_for, step = step, profile_sections = profile_sections,
-         finale_index = finale_index, set_clock = function(f) clock_fn = f end }
+         profile_layout = profile_layout, finale_index = finale_index, Cutscene = Cutscene,
+         set_clock = function(f) clock_fn = f end }
