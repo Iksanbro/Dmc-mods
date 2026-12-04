@@ -48,7 +48,7 @@ C.defaults = {
     snatch_pull = 4.0,            -- pull strength toward the attacker
 
     -- Damage ----------------------------------------------------------------
-    damage_scale = 1.0,           -- extra PvP damage multiplier (SSSiyan PvP already x10)
+    damage_scale = 1.0,           -- extra PvP damage multiplier on top of the trainer (1.0 = unchanged)
     disable_stun = false,         -- remove stun build-up from PvP hits
 
     -- Knockdown protection ----------------------------------------------------

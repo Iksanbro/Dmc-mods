@@ -162,6 +162,9 @@ local before_type = DT.NormalL
 di, played = W.hit(W.me, W.foe, W.attack(W.ATK.Nero_RedQueen_Combo1, DT.NormalL), { reaction = 1 })
 settle()
 eq(di.f.DamageType, before_type, "hit on the remote puppet untouched")
+e = M.log.items[M.log.head]
+check(e and e.dir == "out" and not e.pvp and not e.modified, "own hit on remote player logged as outgoing")
+eq(M.stats.outgoing, 1, "outgoing counter")
 
 -- 10. Buster -> Slam, catch removed.
 mock.time = mock.time + 10; frames(2)

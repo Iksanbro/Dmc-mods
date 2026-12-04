@@ -27,7 +27,7 @@ M.active = false         -- PvP considered active
 M.log = util.ring(60)
 M.last_trace = nil
 M.stats = { stages = 0, pvp_hits = 0, modified = 0, other_hits = 0, errors = 0, last_error = nil,
-            undecided = 0, unmanaged = 0 }
+            undecided = 0, unmanaged = 0, outgoing = 0 }
 M.installed = false
 
 local has_storage = (thread ~= nil and thread.get_hook_storage ~= nil)
@@ -74,6 +74,14 @@ local function evaluate(rec, cfg, now)
     rec.vinfo = vinfo
     if not vinfo.is_local then
         rec.decided, rec.pvp = true, false
+        -- Our hit landing on the other player's network copy. Never changed,
+        -- only logged: it shows on which machine PvP hits are processed.
+        if vinfo.is_remote and vinfo.is_player and not vinfo.is_enemy then
+            local ainfo = rec.attacker ~= nil and P.classify(rec.attacker) or nil
+            if ainfo == nil or ainfo.is_local or ainfo.is_servant then
+                rec.outgoing, rec.reason = true, "your hit on remote player"
+            end
+        end
         return
     end
 
@@ -203,7 +211,7 @@ function M.stage(h, args, now)
 
     evaluate(rec, cfg, now)
 
-    local tracing = cfg.trace_stages and (rec.pvp or (rec.victim_addr ~= nil and rec.victim_addr == P.local_addr))
+    local tracing = cfg.trace_stages and (rec.pvp or rec.outgoing or (rec.victim_addr ~= nil and rec.victim_addr == P.local_addr))
     local before = tracing and R.read(di) or nil
     if rec.pvp then
         h.pvp_calls = (h.pvp_calls or 0) + 1
@@ -253,14 +261,17 @@ function M.finish(rec, now)
     elseif local_victim then
         if not rec.decided then M.stats.undecided = M.stats.undecided + 1 end
         M.stats.other_hits = M.stats.other_hits + 1
+    elseif rec.outgoing then
+        M.stats.outgoing = M.stats.outgoing + 1
     end
 
-    if not (rec.pvp or local_victim) then return end
+    if not (rec.pvp or local_victim or rec.outgoing) then return end
 
     local first = rec.first or (rec.trace[1] or {})
     local entry = {
         t = rec.t,
         pvp = rec.pvp == true,
+        dir = rec.outgoing and "out" or "in",
         reason = rec.reason or (rec.decided and "not pvp" or "undecided"),
         attacker = rec.attacker and short_name(rec.attacker) or "?",
         victim = rec.victim and short_name(rec.victim) or "?",

@@ -88,8 +88,8 @@ local function draw_status()
     if th then
         imgui.text(string.format("Reaction thresholds: lean %.1f / blown %.1f (%s)", th.lean, th.blown, th.source))
     end
-    imgui.text(string.format("PvP hits: %d (changed %d) | other hits on you: %d | errors: %d",
-        M.stats.pvp_hits, M.stats.modified, M.stats.other_hits, M.stats.errors))
+    imgui.text(string.format("PvP hits on you: %d (changed %d) | other hits on you: %d | your hits on remote: %d | errors: %d",
+        M.stats.pvp_hits, M.stats.modified, M.stats.other_hits, M.stats.outgoing or 0, M.stats.errors))
     if M.stats.last_error then colored("Last error: " .. tostring(M.stats.last_error), RED) end
     if (M.stats.unmanaged or 0) > 0 then
         colored(string.format("%d hits passed DamageInfo as a struct: cannot edit them. Please send a hit log.",
@@ -161,7 +161,7 @@ end
 local function draw_damage()
     if not imgui.tree_node("Damage / stun / knockdown") then return end
     slider("Extra PvP damage x", "damage_scale", 0.0, 10.0,
-        "On top of SSSiyan PvP (which already multiplies player damage). 1.0 = unchanged.")
+        "Multiplier on top of whatever SSSiyan PvP deals. 1.0 = unchanged.")
     checkbox("No stun build-up in PvP", "disable_stun", "Removes DamageStun and adds NoAddStun.")
     slider("Knockdown protection (s)", "down_protect_time", 0.0, 3.0,
         "After you are floored, hits in this window deal damage without reaction. 0 = off (OTG allowed).")
@@ -186,11 +186,11 @@ end
 local function draw_hit_log()
     if not imgui.tree_node("Hit log (newest first)") then return end
     local list = util.ring_list(M.log)
-    if #list == 0 then imgui.text("No hits on you yet.") end
+    if #list == 0 then imgui.text("No hits yet.") end
     for i, e in ipairs(list) do
         if i > 25 then break end
         local line = string.format("%s %s -> %s | %s -> %s | act %s | dmg %.0f->%.0f | react %s | %s%s%s",
-            e.pvp and "[PvP]" or "[---]", e.attacker, e.victim, e.type_in, e.type_out, e.act,
+            e.pvp and "[PvP]" or (e.dir == "out" and "[out]" or "[---]"), e.attacker, e.victim, e.type_in, e.type_out, e.act,
             e.damage_in or 0, e.damage_out or e.damage_in or 0,
             e.reaction and string.format("%.1f", e.reaction) or "-",
             e.reason, (e.notes ~= "" and (" | " .. e.notes) or ""),
