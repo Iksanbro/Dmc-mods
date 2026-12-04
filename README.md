@@ -176,6 +176,8 @@ mod/                    готовый мод (то, что копируется
 mod-tests/              тесты Lua-скрипта на макете мира DMC5
 tools/package.sh        сборка DLL (MinGW) и dist/BuryTheLight_M19.zip
 tools/run_tests.sh      все тесты
+tools/analysis/         анализ звука: смещение файла песни, сопоставление записи боя с песней
+docs/HANDOFF.md         состояние работы и план проверки в игре
 ```
 
 - **MinGW (Linux):** `tools/package.sh`

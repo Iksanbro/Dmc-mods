@@ -9,3 +9,13 @@ mod/reframework/data/BuryTheLight/*.flac
 mod/reframework/data/BuryTheLight/*.wav
 mod/reframework/data/BuryTheLight/config.json
 mod/reframework/data/BuryTheLight/diagnostics.json
+# analysis: caches, local media and stems never go into the (public) repository
+tools/analysis/.cache/
+tools/analysis/.venv/
+.venv/
+separated/
+*.mp4
+*.mkv
+*.webm
+*.m4a
+__pycache__/
